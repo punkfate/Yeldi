@@ -17,7 +17,8 @@ import {
   handleClaimTicket,
   handleUnclaimTicket,
   handleCloseTicket,
-  reconcileTicketPanels
+  reconcileTicketPanels,
+  reconcileTicketAttachmentPermissions
 } from './tickets.js';
 
 const transcriptServer = createServer((request, response) => {
@@ -420,6 +421,9 @@ async function main() {
         await registerSlashCommands(client);
         reconcileTicketPanels(client).catch(error => {
           console.error('Error al reconciliar paneles de tickets:', error);
+        });
+        reconcileTicketAttachmentPermissions(client).catch(error => {
+          console.error('Error al habilitar enlaces y adjuntos en tickets abiertos:', error);
         });
 
         console.log('Comandos disponibles:');

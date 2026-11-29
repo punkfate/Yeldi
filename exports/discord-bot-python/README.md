@@ -4,7 +4,8 @@ Paquete portable del bot de Discord, preparado para ejecutarse fuera de Replit.
 
 ## Contenido
 
-- `bot.py`: bot Python con comandos, tickets de Reporte, Duda General, Administración y Twitch.
+- `main.py`: punto de entrada para iniciar el bot en el hosting.
+- `bot.py`: lógica Python de comandos, tickets y transcripciones.
 - `requirements.txt`: dependencia de Discord.
 - `data/ticketConfig.json`: configuración inicial vacía; el bot la completa al usarse.
 - `Procfile`: proceso de trabajo para hostings que usan Procfile.
@@ -15,19 +16,19 @@ Paquete portable del bot de Discord, preparado para ejecutarse fuera de Replit.
 - Un token de bot de Discord configurado como variable de entorno `DISCORD_BOT_TOKEN`.
 - Los comandos se sincronizan por servidor para evitar duplicados con registros globales antiguos. Si defines `GUILD_ID`, se sincronizan solo en ese servidor; si no, en todos los servidores donde esté el bot.
 
-No incluyas el token en `bot.py`, en este ZIP ni en repositorios públicos. Guárdalo en el gestor de variables/secretos de tu hosting.
+No incluyas el token en `main.py`, `bot.py`, este ZIP ni repositorios públicos. Guárdalo en el gestor de variables/secretos de tu hosting.
 
 ## Instalar y ejecutar
 
 ```bash
 python -m pip install -r requirements.txt
-python bot.py
+python main.py
 ```
 
 En un hosting basado en Procfile, el proceso ya está declarado como:
 
 ```text
-worker: python bot.py
+worker: python main.py
 ```
 
 Configura un volumen persistente si quieres conservar `data/ticketConfig.json` y las transcripciones al reiniciar o redeplegar.
@@ -58,6 +59,8 @@ En los reportes se pueden seleccionar hasta 25 usuarios. Al abrir un ticket, el 
 Los tickets de Administración solo los ve la persona que los abre, los administradores y los roles añadidos con `/roleadd manager`. Los tickets de Twitch solo los ve la persona que los abre, los administradores y los roles añadidos con `/roleadd twitch`.
 
 Solo los administradores y los roles de staff pueden cerrar cualquier ticket. Los moderadores de Twitch configurados pueden cerrar tickets de Twitch. La persona que abrió el ticket y los roles manager no pueden cerrarlo salvo que también tengan uno de esos permisos.
+
+Quienes tienen acceso a un ticket pueden enviar enlaces y adjuntar archivos. Al cerrarlo, se envía al canal de transcripciones un único archivo `.txt` con hora, usuario y mensajes de texto; no se incluyen embeds ni archivos adjuntos.
 
 El comando `/tickets panel` publica el nuevo panel inmediatamente y limpia paneles recientes antiguos en segundo plano. Para ello necesita permiso para ver canales, leer historial y gestionar mensajes.
 

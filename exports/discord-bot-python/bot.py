@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import html
 import json
 import logging
 import os
@@ -10,6 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
 from discord import app_commands
@@ -451,6 +451,8 @@ async def open_ticket(
             view_channel=True,
             send_messages=True,
             read_message_history=True,
+            embed_links=True,
+            attach_files=True,
         ),
     }
     role_key = (
@@ -466,6 +468,8 @@ async def open_ticket(
             send_messages=True,
             read_message_history=True,
             manage_messages=True,
+            embed_links=True,
+            attach_files=True,
         )
 
     parent = interaction.channel.category if isinstance(interaction.channel, discord.TextChannel) else None
@@ -599,43 +603,6 @@ async def handle_ticket_action(
         log.warning("No se pudo actualizar el nombre del ticket %s", interaction.channel.id)
 
 
-def render_transcript_html(ticket: dict[str, Any], messages: list[discord.Message], closed_by: str) -> str:
-    rows = []
-    for message in messages:
-        embed_text = []
-        for embed in message.embeds:
-            if embed.title:
-                embed_text.append(embed.title)
-            if embed.description:
-                embed_text.append(embed.description)
-            embed_text.extend(
-                f"{field.name}: {field.value}" for field in embed.fields
-            )
-        message_text = message.content or "\n".join(embed_text) or "[Sin contenido]"
-        content = html.escape(message_text).replace("\n", "<br>")
-        attachments = " ".join(
-            f'<a href="{html.escape(item.url, quote=True)}">Adjunto</a>'
-            for item in message.attachments
-        )
-        rows.append(
-            "<article>"
-            f"<strong>{html.escape(str(message.author))}</strong>"
-            f"<small>{html.escape(message.created_at.isoformat())}</small>"
-            f"<p>{content}</p>{attachments}</article>"
-        )
-    body = "\n".join(rows) or "<p>Sin mensajes.</p>"
-    claimed_by = ticket.get("claimedByTag") or "Nadie"
-    return f"""<!doctype html>
-<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Transcripción de ticket</title>
-<style>body{{font:15px system-ui;max-width:900px;margin:2rem auto;padding:0 1rem;background:#111827;color:#f3f4f6}}
-article{{padding:1rem;margin:.75rem 0;background:#1f2937;border-radius:10px;overflow-wrap:anywhere}}
-small{{margin-left:1rem;color:#9ca3af}}a{{color:#93c5fd}}</style>
-<h1>Ticket #{int(ticket.get("ticketNumber", 0)):04d} — {html.escape(category_label(ticket.get("category", "")))}</h1>
-<p>Abierto por: {html.escape(str(ticket.get("userId", "")))} · Reclamado por: {html.escape(str(claimed_by))} · Cerrado por: {html.escape(closed_by)}</p>
-{body}</html>"""
-
-
 async def close_ticket(interaction: discord.Interaction) -> None:
     if not interaction.guild or not isinstance(interaction.channel, discord.TextChannel):
         await interaction.response.send_message(
@@ -704,11 +671,24 @@ async def close_ticket(interaction: discord.Interaction) -> None:
     await interaction.response.send_message(embed=close_embed)
     try:
         messages = [message async for message in channel.history(limit=None, oldest_first=True)]
-        transcript_html = render_transcript_html(ticket, messages, str(interaction.user))
         TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-        filename = f"ticket-{ticket.get('ticketNumber', 0)}-{uuid.uuid4().hex[:8]}.html"
+        filename = f"ticket-{int(ticket.get('ticketNumber', 0)):04d}-{uuid.uuid4().hex[:8]}.txt"
         transcript_path = TRANSCRIPTS_DIR / filename
-        transcript_path.write_text(transcript_html, encoding="utf-8")
+        transcript_lines = []
+        try:
+            madrid_timezone = ZoneInfo("Europe/Madrid")
+        except ZoneInfoNotFoundError:
+            madrid_timezone = timezone.utc
+        for message in messages:
+            text = (message.content or "").strip()
+            if not text:
+                continue
+            created_at = message.created_at.replace(tzinfo=timezone.utc).astimezone(madrid_timezone)
+            timestamp = created_at.strftime("%d/%m/%Y %H:%M:%S %Z")
+            author = getattr(message.author, "display_name", message.author.name)
+            transcript_lines.append(f"[{timestamp}] {author}: {text}")
+        transcript_text = "\n".join(transcript_lines) or "Sin mensajes de texto."
+        transcript_path.write_text(transcript_text, encoding="utf-8")
 
         transcript_channel_id = config.get("transcriptChannel")
         transcript_channel = (
@@ -717,18 +697,7 @@ async def close_ticket(interaction: discord.Interaction) -> None:
             else None
         )
         if isinstance(transcript_channel, discord.TextChannel):
-            summary = discord.Embed(
-                title=f"📄 Transcripción — Ticket #{int(ticket.get('ticketNumber', 0)):04d}",
-                description=(
-                    f"Abierto por <@{ticket.get('userId')}>\n"
-                    f"Cerrado por {interaction.user.mention}\n"
-                    f"Categoría: {category_label(ticket.get('category', ''))}"
-                ),
-                color=discord.Color.blurple(),
-                timestamp=datetime.now(timezone.utc),
-            )
             await transcript_channel.send(
-                embed=summary,
                 file=discord.File(transcript_path, filename=filename),
             )
     except Exception:
@@ -951,6 +920,44 @@ async def publish_ticket_panel(interaction: discord.Interaction) -> None:
     asyncio.create_task(finish_cleanup())
 
 
+async def reconcile_ticket_attachment_permissions(guild: discord.Guild) -> None:
+    config = guild_config(guild.id)
+    updated = 0
+
+    for channel_id in list(config["tickets"]):
+        channel = guild.get_channel(int(channel_id))
+        if not isinstance(channel, discord.TextChannel):
+            continue
+
+        for target, permissions in channel.overwrites.items():
+            if permissions.send_messages is not True:
+                continue
+            if permissions.embed_links is True and permissions.attach_files is True:
+                continue
+
+            permissions.embed_links = True
+            permissions.attach_files = True
+            try:
+                await channel.set_permissions(
+                    target,
+                    overwrite=permissions,
+                    reason="Habilitar enlaces y archivos en tickets existentes",
+                )
+                updated += 1
+            except (discord.Forbidden, discord.HTTPException):
+                log.exception(
+                    "No se pudieron habilitar enlaces y archivos en el ticket %s",
+                    channel.id,
+                )
+
+    if updated:
+        log.info(
+            "Permisos de enlaces y archivos actualizados en %s canal(es) de %s",
+            updated,
+            guild.name,
+        )
+
+
 class JesterBot(commands.Bot):
     def __init__(self) -> None:
         intents = discord.Intents.default()
@@ -1034,6 +1041,10 @@ class JesterBot(commands.Bot):
         if not self._reconciled:
             self._reconciled = True
             for guild in self.guilds:
+                try:
+                    await reconcile_ticket_attachment_permissions(guild)
+                except Exception:
+                    log.exception("Error al actualizar permisos de tickets en %s", guild.name)
                 try:
                     await reconcile_panels_on_startup(guild)
                 except Exception:

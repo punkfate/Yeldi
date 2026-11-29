@@ -1,4 +1,5 @@
 import {
+  AttachmentBuilder,
   EmbedBuilder,
   ActionRowBuilder,
   ButtonBuilder,
@@ -27,7 +28,6 @@ import {
   getTicketPanel,
   setTicketPanel
 } from './ticketConfig.js';
-import { getTranscriptUrl, saveTranscript } from './transcripts.js';
 
 const CATEGORY_LABELS = {
   report: '🚨 Reporte',
@@ -565,6 +565,48 @@ function buildPermissionOverwrite(client, id, type, { allow = [], deny = [] } = 
   });
 }
 
+export async function reconcileTicketAttachmentPermissions(client) {
+  for (const guild of client.guilds.cache.values()) {
+    const guildConfig = getGuildConfig(guild.id);
+    const openTickets = Object.entries(guildConfig.tickets || {});
+
+    for (const [channelId] of openTickets) {
+      const channel =
+        guild.channels.cache.get(channelId) ||
+        await guild.channels.fetch(channelId).catch(() => null);
+
+      if (!channel?.permissionOverwrites) continue;
+
+      const sendableOverwrites = [...channel.permissionOverwrites.cache.values()]
+        .filter(overwrite =>
+          overwrite.allow.has(PermissionFlagsBits.ViewChannel) &&
+          overwrite.allow.has(PermissionFlagsBits.SendMessages)
+        );
+
+      for (const overwrite of sendableOverwrites) {
+        if (
+          overwrite.allow.has(PermissionFlagsBits.EmbedLinks) &&
+          overwrite.allow.has(PermissionFlagsBits.AttachFiles)
+        ) {
+          continue;
+        }
+
+        try {
+          await channel.permissionOverwrites.edit(overwrite.id, {
+            EmbedLinks: true,
+            AttachFiles: true
+          });
+        } catch (error) {
+          console.error(
+            `No se pudieron habilitar enlaces y adjuntos en el ticket ${channelId}:`,
+            error.message
+          );
+        }
+      }
+    }
+  }
+}
+
 async function openTicket(interaction, category, fields) {
   const guild = interaction.guild;
   const member = interaction.member;
@@ -589,7 +631,9 @@ async function openTicket(interaction, category, fields) {
       allow: [
         PermissionFlagsBits.ViewChannel,
         PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.ReadMessageHistory
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.EmbedLinks,
+        PermissionFlagsBits.AttachFiles
       ]
     })
   ];
@@ -607,10 +651,12 @@ async function openTicket(interaction, category, fields) {
       OverwriteType.Role,
       {
         allow: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.ReadMessageHistory,
-        PermissionFlagsBits.ManageMessages
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.EmbedLinks,
+          PermissionFlagsBits.AttachFiles,
+          PermissionFlagsBits.ManageMessages
         ]
       }
     ));
@@ -937,104 +983,26 @@ export async function handleCloseTicket(interaction) {
     }
 
     const sorted = allMessages.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
-    const transcriptLines = sorted.map(message => {
-      const time = new Date(message.createdTimestamp).toLocaleString('es-ES');
-      const content =
-        message.content ||
-        (message.embeds.length ? '[Embed]' : '[Sin contenido]');
-      const attachments = message.attachments.size
-        ? ` [Adjuntos: ${[...message.attachments.values()].map(file => file.url).join(', ')}]`
-        : '';
-
-      return `[${time}] ${message.author.tag}: ${content}${attachments}`;
-    });
-
-        const transcriptId = saveTranscript({
-          guildId: guild.id,
-          channelId: channel.id,
-          ticketNumber: ticket.ticketNumber,
-          categoryLabel: CATEGORY_LABELS[ticket.category] || '🎫 Ticket',
-          openerTag: `<@${ticket.userId}>`,
-          closedByTag: member.user.tag,
-          claimedByTag: ticket.claimedByTag || 'Nadie',
-          closedAt: new Date().toLocaleString('es-ES'),
-          messages: sorted.map(message => ({
-            authorTag: message.author.tag,
-            timestamp: new Date(message.createdTimestamp).toLocaleString('es-ES'),
-            content: message.content || (
-              message.embeds.length
-                ? message.embeds.map(embed =>
-                    [embed.title, embed.description].filter(Boolean).join(' — ')
-                  ).filter(Boolean).join('\n') || '[Embed]'
-                : '[Sin contenido]'
-            ),
-            avatarUrl: message.author.displayAvatarURL({ extension: 'png', size: 64 }),
-            attachments: [...message.attachments.values()].map(file => file.url)
-          }))
+    const transcriptLines = sorted
+      .filter(message => message.content?.trim())
+      .map(message => {
+        const time = new Date(message.createdTimestamp).toLocaleString('es-ES', {
+          timeZone: 'Europe/Madrid'
         });
-
+        return `[${time}] ${message.author.tag}: ${message.content}`;
+      });
     const transcriptChannelId = getTranscriptChannel(guild.id);
     if (transcriptChannelId) {
       const transcriptChannel = guild.channels.cache.get(transcriptChannelId);
-      if (transcriptChannel) {
+      if (transcriptChannel?.isTextBased() && transcriptChannel.send) {
         const ticketNum = ticket.ticketNumber.toString().padStart(4, '0');
-        const label = CATEGORY_LABELS[ticket.category] || '🎫 Ticket';
-        const transcriptEmbed = new EmbedBuilder()
-          .setTitle(`📄 Transcripción — Ticket #${ticketNum} — ${label}`)
-          .addFields(
-            { name: '👤 Abierto por', value: `<@${ticket.userId}>`, inline: true },
-            { name: '🔒 Cerrado por', value: member.user.tag, inline: true },
-            { name: '🛡️ Reclamado por', value: ticket.claimedByTag || 'Nadie', inline: true },
-            { name: '📅 Fecha de cierre', value: new Date().toLocaleString('es-ES'), inline: false }
-          )
-          .setColor(0x5865f2)
-          .setTimestamp();
-
-        const transcriptChunks = [];
-        let currentChunk = '';
-
-        for (const line of (transcriptLines.length ? transcriptLines : ['Sin mensajes.'])) {
-          if (line.length > 1900) {
-            if (currentChunk) {
-              transcriptChunks.push(currentChunk);
-              currentChunk = '';
-            }
-            for (let index = 0; index < line.length; index += 1900) {
-              transcriptChunks.push(line.slice(index, index + 1900));
-            }
-          } else if (currentChunk && currentChunk.length + line.length + 1 > 1900) {
-            transcriptChunks.push(currentChunk);
-            currentChunk = line;
-          } else {
-            currentChunk = currentChunk ? `${currentChunk}\n${line}` : line;
-          }
-        }
-
-        if (currentChunk) transcriptChunks.push(currentChunk);
-
-        let firstTranscriptMessage;
-        for (const chunk of transcriptChunks) {
-          const transcriptMessage = await transcriptChannel.send({
-            content: `\`\`\`\n${chunk}\n\`\`\``
-          });
-          if (!firstTranscriptMessage) firstTranscriptMessage = transcriptMessage;
-        }
-
-        const transcriptButton = new ActionRowBuilder().addComponents(
-          new ButtonBuilder()
-            .setLabel('Abrir transcript web')
-            .setEmoji('📜')
-            .setStyle(ButtonStyle.Link)
-            .setURL(
-              getTranscriptUrl(transcriptId) ||
-              firstTranscriptMessage?.url ||
-              transcriptChannel.url
-            )
+        const transcriptText = transcriptLines.join('\n') || 'Sin mensajes de texto.';
+        const transcriptFile = new AttachmentBuilder(
+          Buffer.from(transcriptText, 'utf8'),
+          { name: `ticket-${ticketNum}.txt` }
         );
-
         await transcriptChannel.send({
-          embeds: [transcriptEmbed],
-          components: [transcriptButton]
+          files: [transcriptFile]
         });
       }
     }
