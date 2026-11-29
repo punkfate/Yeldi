@@ -119,6 +119,20 @@ def can_manage_ticket(member: discord.Member, ticket: dict[str, Any]) -> bool:
     return any(str(role_id) in member_role_ids for role_id in allowed_ids)
 
 
+def can_close_ticket(member: discord.Member, ticket: dict[str, Any]) -> bool:
+    if member.guild_permissions.administrator:
+        return True
+
+    config = guild_config(member.guild.id)
+    member_role_ids = {str(role.id) for role in member.roles}
+    if any(str(role_id) in member_role_ids for role_id in config["staffRoles"]):
+        return True
+
+    return ticket.get("category") == "twitch_support" and any(
+        str(role_id) in member_role_ids for role_id in config["twitchModRoles"]
+    )
+
+
 def build_panel_embed() -> discord.Embed:
     embed = discord.Embed(
         title="🎫 Sistema de Tickets — Jester's Club",
@@ -659,14 +673,16 @@ async def close_ticket(interaction: discord.Interaction) -> None:
         )
         return
     allowed = (
-        can_manage_ticket(interaction.user, ticket)
-        or str(ticket.get("userId")) == str(interaction.user.id)
+        can_close_ticket(interaction.user, ticket)
     )
     if not allowed:
         await interaction.response.send_message(
             embed=discord.Embed(
                 title="❌ No se pudo cerrar el ticket",
-                description="No tienes permiso para cerrar este ticket.",
+                description=(
+                    "Solo los administradores, el staff y, en tickets de Twitch, "
+                    "los moderadores de Twitch configurados pueden cerrarlo."
+                ),
                 color=discord.Color.red(),
                 timestamp=datetime.now(timezone.utc),
             ),
@@ -680,7 +696,7 @@ async def close_ticket(interaction: discord.Interaction) -> None:
         description=(
             f"{interaction.user.mention} ha cerrado el ticket.\n"
             f"Canal: {channel.mention}\n"
-            "Se guardará la transcripción y el canal se eliminará."
+            "Se intentará guardar la transcripción y el canal se eliminará en 5 segundos."
         ),
         color=discord.Color.red(),
         timestamp=datetime.now(timezone.utc),
@@ -715,11 +731,35 @@ async def close_ticket(interaction: discord.Interaction) -> None:
                 embed=summary,
                 file=discord.File(transcript_path, filename=filename),
             )
-        config["tickets"].pop(str(channel.id), None)
-        save_state()
-        await channel.delete(delay=5, reason=f"Ticket cerrado por {interaction.user}")
-    except (discord.Forbidden, discord.HTTPException, OSError):
-        log.exception("No se pudo cerrar el ticket o guardar su transcripción")
+    except Exception:
+        log.exception("No se pudo guardar la transcripción; se continuará con el cierre")
+
+    await asyncio.sleep(5)
+    try:
+        await channel.delete(reason=f"Ticket cerrado por {interaction.user}")
+    except discord.NotFound:
+        pass
+    except (discord.Forbidden, discord.HTTPException):
+        log.exception("No se pudo eliminar el canal del ticket")
+        try:
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ No se pudo eliminar el ticket",
+                    description=(
+                        "El ticket sigue abierto. Comprueba que el bot tenga permiso "
+                        "para gestionar canales e inténtalo de nuevo."
+                    ),
+                    color=discord.Color.red(),
+                    timestamp=datetime.now(timezone.utc),
+                ),
+                ephemeral=True,
+            )
+        except discord.HTTPException:
+            log.exception("No se pudo informar del error al cerrar el ticket")
+        return
+
+    config["tickets"].pop(str(channel.id), None)
+    save_state()
 
 
 def is_ticket_panel(message: discord.Message, bot_user_id: int) -> bool:

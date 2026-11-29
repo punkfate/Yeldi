@@ -57,6 +57,8 @@ En los reportes se pueden seleccionar hasta 25 usuarios. Al abrir un ticket, el 
 
 Los tickets de Administración solo los ve la persona que los abre, los administradores y los roles añadidos con `/roleadd manager`. Los tickets de Twitch solo los ve la persona que los abre, los administradores y los roles añadidos con `/roleadd twitch`.
 
+Solo los administradores y los roles de staff pueden cerrar cualquier ticket. Los moderadores de Twitch configurados pueden cerrar tickets de Twitch. La persona que abrió el ticket y los roles manager no pueden cerrarlo salvo que también tengan uno de esos permisos.
+
 El comando `/tickets panel` publica el nuevo panel inmediatamente y limpia paneles recientes antiguos en segundo plano. Para ello necesita permiso para ver canales, leer historial y gestionar mensajes.
 
 ## Migración desde el bot JavaScript
