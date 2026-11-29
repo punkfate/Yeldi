@@ -14,9 +14,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import discord
 from discord import app_commands
 from discord.ext import commands
+from dotenv import load_dotenv
 
 
 BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env", override=False)
 DATA_DIR = BASE_DIR / "data"
 STATE_FILE = DATA_DIR / "ticketConfig.json"
 TRANSCRIPTS_DIR = DATA_DIR / "transcripts"

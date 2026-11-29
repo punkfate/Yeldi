@@ -13,10 +13,10 @@ Paquete portable del bot de Discord, preparado para ejecutarse fuera de Replit.
 ## Requisitos
 
 - Python 3.10 o posterior.
-- Un token de bot de Discord configurado como variable de entorno `DISCORD_BOT_TOKEN`.
+- El token de Discord como variable `DISCORD_BOT_TOKEN` o en un archivo `.env` junto a `main.py`.
 - Los comandos se sincronizan por servidor para evitar duplicados con registros globales antiguos. Si defines `GUILD_ID`, se sincronizan solo en ese servidor; si no, en todos los servidores donde esté el bot.
 
-No incluyas el token en `main.py`, `bot.py`, este ZIP ni repositorios públicos. Guárdalo en el gestor de variables/secretos de tu hosting.
+Si usas `.env`, añade una línea `DISCORD_BOT_TOKEN=...` y coloca el archivo en la misma carpeta que `main.py`. No lo incluyas en el ZIP ni en repositorios públicos; también puedes guardar el valor en el gestor de variables/secretos del hosting. Reinicia el bot después de cambiarlo.
 
 ## Instalar y ejecutar
 
